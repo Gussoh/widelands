@@ -56,6 +56,7 @@ local press = "{press}"
 local prefix = "{prefix}"
 local wait = {wait}
 local build_menu = {build_menu}
+local hover = {{ {hover} }}
 
 local function find_window(serial)
    return mv.windows["building_window_" .. serial]
@@ -183,6 +184,12 @@ run(function()
                print("INSPECT note: " .. name .. " has no tab '" .. tabname .. "'")
             end
          end
+         if #hover == 2 then
+            -- The window sits at (40, 60), so these screen coordinates are stable between runs.
+            wl.ui.mouse_move(hover[1], hover[2])
+            sleep(1500)
+            shoot(name .. "_hover")
+         end
          if press ~= "" then
             local btn = w.buttons[press]
             if btn then
@@ -252,6 +259,9 @@ def main():
     parser.add_argument('--build-menu', action='store_true',
                         help='instead of opening the building windows, hover over each building '
                         'in the build menu and screenshot its tooltip')
+    parser.add_argument('--hover', nargs=2, type=int, metavar=('X', 'Y'), default=[],
+                        help='after the tabs, move the mouse to these screen coordinates and '
+                        'take another screenshot, e.g. to see a tooltip')
     parser.add_argument('--prefix', default='',
                         help='prefix for screenshot file names, e.g. "before_"')
     args = parser.parse_args()
@@ -276,7 +286,8 @@ def main():
     with open(os.path.join(GENERATED, 'inspect.lua'), 'w', newline='\n') as f:
         f.write(SCRIPT.format(buildings=lua_list(args.buildings), tabs=lua_list(args.tabs),
                               keep='true' if args.keep else 'false', press=args.press, prefix=args.prefix, wait=args.wait,
-                              build_menu='true' if args.build_menu else 'false'))
+                              build_menu='true' if args.build_menu else 'false',
+                              hover=', '.join(str(v) for v in args.hover)))
 
     home = os.path.join(args.build_dir, 'inspect_home')
     os.makedirs(home, exist_ok=True)
