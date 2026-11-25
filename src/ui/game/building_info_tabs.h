@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "logic/map_objects/tribes/building.h"
+#include "logic/map_objects/tribes/production_program.h"
 #include "logic/map_objects/tribes/productionsite.h"
 #include "logic/widelands.h"
 #include "ui/basic/box.h"
@@ -35,9 +36,17 @@ class InteractiveBase;
 constexpr int kBuildingInfoTabWidth = 400;
 
 /**
- * Tab content listing everything a production site produces, one row per
- * ware or worker type, together with how its stock compares to the economy target, followed by
- * the building's latest production message (the text shown when hovering over it on the map).
+ * Tab content showing what a production site makes and whether it can make it right now.
+ *
+ * At the top: the building's overall status, exactly as the label over the building on the map
+ * (productivity or e.g. "Worker missing"), the stop / produce-indefinitely icon, and a message that
+ * concerns the whole building (e.g. "Main Coal Vein Exhausted") when the game has one.
+ *
+ * Below: one row per way of producing a ware or worker: its inputs ("+" joins inputs that are all
+ * needed, "/" separates alternatives), an arrow, the output and its stock against the economy
+ * target. The state of each row is evaluated live: a row is dimmed when the building wouldn't make
+ * it now, an input that is missing gets a red frame, and a ware the economy doesn't need shows
+ * through its green stock.
  *
  * Every row is a separate widget so that a per-output control (e.g. off /
  * balanced by economy / always on) can be added to it later.
@@ -53,22 +62,38 @@ public:
 
 	void think() override;
 
-private:
-	struct Row {
+	/// One way of producing an output: the inputs one production program consumes.
+	struct Recipe {
 		Widelands::WareWorker type;
-		Widelands::DescriptionIndex index;
-		UI::Textarea* stock;  ///< "stock/target", coloured like the stock menu
-		UI::Icon* status;     ///< Stopped / produce indefinitely indicator
+		Widelands::DescriptionIndex output;
+		Widelands::ProductionProgram::Groups inputs;
 	};
 
-	void add_section(const std::string& title);
-	void add_row(Widelands::WareWorker type, Widelands::DescriptionIndex index);
+private:
+	struct InputIcon {
+		UI::Icon* icon;
+		size_t group;  ///< Index into the recipe's input groups
+	};
+	struct Row {
+		Recipe recipe;
+		std::vector<InputIcon> inputs;
+		UI::Icon* output;
+		UI::Textarea* name;
+		UI::Textarea* stock;  ///< "stock/target", coloured like the stock menu
+	};
+
+	void add_section(const std::string& title, Widelands::WareWorker type);
+	void open_economy_options(Widelands::WareWorker type);
+	void add_row(const Recipe& recipe, int inputs_width, int max_inputs_width);
+	void update_status();
 	void update_rows();
 
 	InteractiveBase& ibase_;
 	Widelands::OPtr<Widelands::ProductionSite> site_;
 	std::vector<Row> rows_;
-	UI::MultilineTextarea* footer_{nullptr};
+	UI::MultilineTextarea* status_{nullptr};
+	UI::Icon* status_icon_{nullptr};
+	UI::MultilineTextarea* message_{nullptr};
 	uint32_t last_update_{0U};
 };
 

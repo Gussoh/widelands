@@ -18,6 +18,7 @@
 
 #include "ui/game/building_info_tabs.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -28,6 +29,7 @@
 #include "base/macros.h"
 #include "base/string.h"
 #include "economy/economy.h"
+#include "economy/input_queue.h"
 #include "graphic/style_manager.h"
 #include "graphic/text_layout.h"
 #include "logic/map_objects/tribes/militarysite.h"
@@ -36,6 +38,8 @@
 #include "logic/map_objects/tribes/warehouse.h"
 #include "logic/map_objects/tribes/worker_descr.h"
 #include "logic/player.h"
+#include "ui/basic/button.h"
+#include "ui/game/economy_options_window.h"
 #include "ui/game/waresdisplay.h"
 #include "ui/wui/interactive_base.h"
 
@@ -84,6 +88,152 @@ Widelands::Quantity warehouse_stock(const Widelands::Economy& economy,
  * ========================================================================
  */
 
+namespace {
+
+constexpr int kInputIconSize = 20;
+constexpr int kSeparatorWidth = 12;
+constexpr int kAmountWidth = 20;
+constexpr int kArrowWidth = 20;
+constexpr int kEconomyButtonSize = 24;
+constexpr int kStatusFontSize = 18;
+constexpr const char* const kImgEconomy = "images/wui/stats/genstats_nrwares.png";
+constexpr const char* const kImgArrow = "images/richtext/arrow-right.png";
+
+using ItemKey = std::pair<Widelands::WareWorker, Widelands::DescriptionIndex>;
+
+/// The label font, enlarged for the status line at the top of the tab.
+const UI::FontStyleInfo& status_font() {
+	static std::unique_ptr<UI::FontStyleInfo> font;
+	if (font == nullptr) {
+		font =
+		   std::make_unique<UI::FontStyleInfo>(g_style_manager->font_style(UI::FontStyle::kWuiLabel));
+		font->set_size(kStatusFontSize);
+	}
+	return *font;
+}
+
+/// Position of each ware or worker in the tribe's display order, so that the rows are sorted
+/// like the stock menus.
+std::map<ItemKey, size_t> display_order(const Widelands::TribeDescr& tribe) {
+	std::map<ItemKey, size_t> result;
+	size_t position = 0;
+	for (const auto& column : tribe.wares_order()) {
+		for (Widelands::DescriptionIndex di : column) {
+			result[std::make_pair(Widelands::wwWARE, di)] = position++;
+		}
+	}
+	for (const auto& column : tribe.workers_order()) {
+		for (Widelands::DescriptionIndex di : column) {
+			result[std::make_pair(Widelands::wwWORKER, di)] = position++;
+		}
+	}
+	return result;
+}
+
+/// Every distinct way the building produces each of its outputs, taken from its production
+/// programs. Outputs that no program produces directly (e.g. logs, which the woodcutter collects
+/// outside) get a recipe without inputs.
+std::vector<BuildingOutputsDisplay::Recipe>
+collect_recipes(const Widelands::ProductionSiteDescr& descr, const Widelands::TribeDescr& tribe) {
+	using Recipe = BuildingOutputsDisplay::Recipe;
+	std::vector<Recipe> result;
+	auto add = [&result](Widelands::WareWorker type, Widelands::DescriptionIndex output,
+	                     const Widelands::ProductionProgram::Groups& inputs) {
+		for (const Recipe& recipe : result) {
+			if (recipe.type == type && recipe.output == output && recipe.inputs == inputs) {
+				return;  // e.g. the two identical iron programs of the smelting works
+			}
+		}
+		result.push_back(Recipe{type, output, inputs});
+	};
+	for (const auto& program : descr.programs()) {
+		for (const auto& ware : program.second->produced_wares()) {
+			add(Widelands::wwWARE, ware.first, program.second->consumed_wares_workers());
+		}
+		for (const auto& worker : program.second->recruited_workers()) {
+			add(Widelands::wwWORKER, worker.first, program.second->consumed_wares_workers());
+		}
+	}
+	auto add_if_missing = [&result, &add](
+	                         Widelands::WareWorker type, Widelands::DescriptionIndex output) {
+		for (const Recipe& recipe : result) {
+			if (recipe.type == type && recipe.output == output) {
+				return;
+			}
+		}
+		add(type, output, Widelands::ProductionProgram::Groups());
+	};
+	for (Widelands::DescriptionIndex ware : descr.output_ware_types()) {
+		add_if_missing(Widelands::wwWARE, ware);
+	}
+	for (Widelands::DescriptionIndex worker : descr.output_worker_types()) {
+		add_if_missing(Widelands::wwWORKER, worker);
+	}
+
+	// Some programs only repeat the work of another one without consuming anything themselves
+	// (e.g. a mine digs several times per snack). Only keep such an input-less recipe when it is
+	// the only one for its output.
+	auto has_recipe_with_inputs = [&result](const Recipe& r) {
+		return std::any_of(result.begin(), result.end(), [&r](const Recipe& other) {
+			return other.type == r.type && other.output == r.output && !other.inputs.empty();
+		});
+	};
+	result.erase(std::remove_if(result.begin(), result.end(),
+	                            [&has_recipe_with_inputs](const Recipe& r) {
+		                            return r.inputs.empty() && has_recipe_with_inputs(r);
+	                            }),
+	             result.end());
+
+	const std::map<ItemKey, size_t> order = display_order(tribe);
+	auto position = [&order](const Recipe& recipe) {
+		const auto it = order.find(std::make_pair(recipe.type, recipe.output));
+		return it == order.end() ? order.size() : it->second;
+	};
+	std::stable_sort(result.begin(), result.end(), [&position](const Recipe& a, const Recipe& b) {
+		return position(a) < position(b);
+	});
+	return result;
+}
+
+/// Width of the inputs part of a row, so that all arrows can be lined up.
+int inputs_width(const Widelands::ProductionProgram::Groups& groups) {
+	int width = 0;
+	for (size_t g = 0; g < groups.size(); ++g) {
+		if (g > 0) {
+			width += kSeparatorWidth;  // "+"
+		}
+		if (groups[g].second > 1) {
+			width += kAmountWidth;  // e.g. "2×"
+		}
+		const int alternatives = static_cast<int>(groups[g].first.size());
+		width += alternatives * kInputIconSize + (alternatives - 1) * kSeparatorWidth;  // "/"
+	}
+	return width;
+}
+
+const Widelands::MapObjectDescr& item_descr(const Widelands::TribeDescr& tribe,
+                                            Widelands::WareWorker type,
+                                            Widelands::DescriptionIndex index) {
+	if (type == Widelands::wwWARE) {
+		return *tribe.get_ware_descr(index);
+	}
+	return *tribe.get_worker_descr(index);
+}
+
+/// How many of the given ware or worker are in the site's input queue for it.
+Widelands::Quantity filled(const Widelands::ProductionSite& site,
+                           Widelands::WareWorker type,
+                           Widelands::DescriptionIndex index) {
+	for (const Widelands::InputQueue* queue : site.inputqueues()) {
+		if (queue->get_index() == index && queue->get_type() == type) {
+			return queue->get_filled();
+		}
+	}
+	return 0;
+}
+
+}  // namespace
+
 bool BuildingOutputsDisplay::has_outputs(const Widelands::ProductionSiteDescr& descr) {
 	return !descr.output_ware_types().empty() || !descr.output_worker_types().empty();
 }
@@ -96,120 +246,225 @@ BuildingOutputsDisplay::BuildingOutputsDisplay(UI::Panel* parent,
      site_(&site) {
 	set_inner_spacing(kRowSpacing);
 
-	const Widelands::ProductionSiteDescr& descr = site.descr();
-	const Widelands::TribeDescr& tribe = site.owner().tribe();
+	// Overall status, exactly as on the map, and the stop / produce indefinitely indicator
+	UI::Box* status_box =
+	   new UI::Box(this, UI::PanelStyle::kWui, "status_box", 0, 0, UI::Box::Horizontal);
+	status_ = new UI::MultilineTextarea(
+	   status_box, "status", 0, 0, kBuildingInfoTabWidth - kStatusIconSize - 16, 0,
+	   UI::PanelStyle::kWui, "", UI::Align::kLeft, UI::MultilineTextarea::ScrollMode::kNoScrolling);
+	status_icon_ = new UI::Icon(status_box, UI::PanelStyle::kWui, "status_icon", 0, 0,
+	                            kStatusIconSize, kStatusIconSize, nullptr);
+	status_icon_->set_handle_mouse(true);  // for the tooltip
+	status_box->add(status_, UI::Box::Resizing::kExpandBoth);
+	status_box->add(status_icon_, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	status_box->add_space(8);
+	add(status_box, UI::Box::Resizing::kFullSize);
 
-	// Keep the tribe's display order so that the list matches the stock menus.
-	if (!descr.output_ware_types().empty()) {
-		add_section(_("Wares"));
-		for (const auto& column : tribe.wares_order()) {
-			for (Widelands::DescriptionIndex di : column) {
-				if (descr.output_ware_types().count(di) != 0u) {
-					add_row(Widelands::wwWARE, di);
-				}
-			}
-		}
-	}
-	if (!descr.output_worker_types().empty()) {
-		add_section(_("Workers"));
-		for (const auto& column : tribe.workers_order()) {
-			for (Widelands::DescriptionIndex di : column) {
-				if (descr.output_worker_types().count(di) != 0u) {
-					add_row(Widelands::wwWORKER, di);
-				}
-			}
-		}
-	}
+	// A message about the whole building, e.g. "Main Coal Vein Exhausted"
+	message_ = new UI::MultilineTextarea(this, "message", 0, 0, kBuildingInfoTabWidth, 0,
+	                                     UI::PanelStyle::kWui, "", UI::Align::kLeft,
+	                                     UI::MultilineTextarea::ScrollMode::kNoScrolling);
+	add(message_, UI::Box::Resizing::kFullSize);
+	message_->set_visible(false);
 
-	footer_ = new UI::MultilineTextarea(this, "outputs_footer", 0, 0, kBuildingInfoTabWidth, 0,
-	                                    UI::PanelStyle::kWui, "", UI::Align::kLeft,
-	                                    UI::MultilineTextarea::ScrollMode::kNoScrolling);
-	add_space(kRowSpacing);
-	add(footer_, UI::Box::Resizing::kFullSize);
+	const std::vector<Recipe> recipes = collect_recipes(site.descr(), site.owner().tribe());
+	int max_inputs_width = 0;
+	for (const Recipe& recipe : recipes) {
+		max_inputs_width = std::max(max_inputs_width, inputs_width(recipe.inputs));
+	}
+	bool wares_section = false;
+	bool workers_section = false;
+	for (const Recipe& recipe : recipes) {
+		if (recipe.type == Widelands::wwWARE && !wares_section) {
+			add_section(_("Wares"), Widelands::wwWARE);
+			wares_section = true;
+		} else if (recipe.type == Widelands::wwWORKER && !workers_section) {
+			add_section(_("Workers"), Widelands::wwWORKER);
+			workers_section = true;
+		}
+		add_row(recipe, inputs_width(recipe.inputs), max_inputs_width);
+	}
 	add_space(kRowSpacing * 2);
-	footer_->set_visible(false);  // Shown by update_rows() when there is something to report
 
+	update_status();
 	update_rows();
 	set_thinks(true);
 }
 
-void BuildingOutputsDisplay::add_section(const std::string& title) {
+void BuildingOutputsDisplay::add_section(const std::string& title, Widelands::WareWorker type) {
 	// The section title on the left and a "Stock" column heading above the stock numbers, so
-	// that the numbers are not mistaken for the amount produced.
-	UI::Box* header = new UI::Box(this, UI::PanelStyle::kWui, "section_header", 0, 0,
-	                              UI::Box::Horizontal);
+	// that the numbers are not mistaken for the amount produced. The economy button next to it
+	// opens the economy options, where the targets after the "/" are set.
+	UI::Box* header =
+	   new UI::Box(this, UI::PanelStyle::kWui, "section_header", 0, 0, UI::Box::Horizontal);
 	UI::Textarea* heading = new UI::Textarea(
 	   header, UI::PanelStyle::kWui, "section_heading", UI::FontStyle::kWuiInfoPanelHeading, title);
+	UI::Button* economy = new UI::Button(
+	   header, "configure_economy", 0, 0, kEconomyButtonSize, kEconomyButtonSize,
+	   UI::ButtonStyle::kWuiSecondary, g_image_cache->get(kImgEconomy),
+	   _("Configure this building’s economy"));
+	economy->sigclicked.connect([this, type]() { open_economy_options(type); });
 	UI::Textarea* stock_heading =
 	   new UI::Textarea(header, UI::PanelStyle::kWui, "stock_heading",
-	                    UI::FontStyle::kWuiInfoPanelHeading, 0, 0, kStockWidth, 0,
-	                    _("Stock"), UI::Align::kRight);
-	stock_heading->set_fixed_width(kStockWidth);
+	                    UI::FontStyle::kWuiInfoPanelHeading, _("Stock"), UI::Align::kRight);
 	header->add(heading, UI::Box::Resizing::kAlign, UI::Align::kCenter);
 	header->add_inf_space();
+	header->add(economy, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	header->add_space(6);
 	header->add(stock_heading, UI::Box::Resizing::kAlign, UI::Align::kCenter);
-	// Line up with the stock column of the rows below (status icon and its spacing)
-	header->add_space(8 + kStatusIconSize + 8);
+	header->add_space(8);
 
-	if (get_nritems() > 0) {
-		add_space(kRowSpacing * 2);
-	}
+	add_space(kRowSpacing * 2);
 	add(header, UI::Box::Resizing::kFullSize);
 }
 
-void BuildingOutputsDisplay::add_row(Widelands::WareWorker type,
-                                     Widelands::DescriptionIndex index) {
+void BuildingOutputsDisplay::open_economy_options(Widelands::WareWorker type) {
+	Widelands::ProductionSite* site = site_.get(ibase_.egbase());
+	if (site == nullptr) {
+		return;
+	}
+	EconomyOptionsWindow::create(&ibase_, ibase_.egbase().mutable_descriptions(), site->base_flag(),
+	                             type, ibase_.can_act(site->owner().player_number()));
+}
+
+void BuildingOutputsDisplay::add_row(const Recipe& recipe, int inputs_width, int max_inputs_width) {
 	Widelands::ProductionSite* site = site_.get(ibase_.egbase());
 	assert(site != nullptr);
 	const Widelands::TribeDescr& tribe = site->owner().tribe();
-	const Widelands::MapObjectDescr* descr =
-	   type == Widelands::wwWARE ?
-	      static_cast<const Widelands::MapObjectDescr*>(tribe.get_ware_descr(index)) :
-	      static_cast<const Widelands::MapObjectDescr*>(tribe.get_worker_descr(index));
 
-	UI::Box* row = new UI::Box(
-	   this, UI::PanelStyle::kWui, format("output_row_%u", index), 0, 0, UI::Box::Horizontal);
+	UI::Box* row = new UI::Box(this, UI::PanelStyle::kWui,
+	                           format("output_row_%u", static_cast<unsigned>(rows_.size())), 0, 0,
+	                           UI::Box::Horizontal);
+	Row result{recipe, {}, nullptr, nullptr, nullptr};
 
-	UI::Icon* icon = new UI::Icon(
-	   row, UI::PanelStyle::kWui, "icon", 0, 0, kRowIconSize, kRowIconSize, descr->icon());
-	icon->set_frame(g_style_manager->ware_info_style(UI::WareInfoStyle::kNormal).icon_background());
-	icon->set_tooltip(descr->descname());
+	// Plain symbols and digits, no translation needed
+	auto separator = [row](const std::string& text, int width) {
+		UI::Textarea* sep = new UI::Textarea(row, UI::PanelStyle::kWui, "separator",
+		                                     UI::FontStyle::kWuiInfoPanelHeading, 0, 0, width,
+		                                     kInputIconSize, text, UI::Align::kCenter);
+		sep->set_fixed_width(width);
+		row->add(sep, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	};
 
-	UI::Textarea* name = new UI::Textarea(
-	   row, UI::PanelStyle::kWui, "name", UI::FontStyle::kWuiLabel, descr->descname());
+	// Inputs, right-aligned so that the arrows of all rows line up
+	row->add_space(max_inputs_width - inputs_width);
+	for (size_t g = 0; g < recipe.inputs.size(); ++g) {
+		if (g > 0) {
+			separator("+", kSeparatorWidth);
+		}
+		if (recipe.inputs[g].second > 1) {
+			separator(std::to_string(static_cast<int>(recipe.inputs[g].second)) + "×", kAmountWidth);
+		}
+		bool first = true;
+		for (const auto& input : recipe.inputs[g].first) {
+			if (!first) {
+				separator("/", kSeparatorWidth);
+			}
+			first = false;
+			const Widelands::MapObjectDescr& descr = item_descr(tribe, input.second, input.first);
+			UI::Icon* icon = new UI::Icon(
+			   row, UI::PanelStyle::kWui, "input", 0, 0, kInputIconSize, kInputIconSize, descr.icon());
+			icon->set_handle_mouse(true);  // Icons ignore the mouse by default, which hides tooltips
+			icon->set_tooltip(descr.descname());
+			row->add(icon, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+			result.inputs.push_back(InputIcon{icon, g});
+		}
+	}
+	row->add_space(4);
+	if (recipe.inputs.empty()) {
+		row->add_space(kArrowWidth);  // Keep the output icons in line with the other rows
+	} else {
+		// Never greyed out: the output and its name show whether the row is active, and a grey
+		// arrow is hard to see on the window background.
+		row->add(new UI::Icon(row, UI::PanelStyle::kWui, "arrow", 0, 0, kArrowWidth, kArrowWidth,
+		                      g_image_cache->get(kImgArrow)),
+		         UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	}
+	row->add_space(4);
 
-	// "stock/target", coloured like the stock menu's "Evaluate" mode
-	UI::Textarea* stock =
-	   new UI::Textarea(row, UI::PanelStyle::kWui, "stock", UI::FontStyle::kWuiLabel, 0, 0,
-		                 kStockWidth, kRowIconSize, "", UI::Align::kRight);
-	stock->set_fixed_width(kStockWidth);
-	stock->set_handle_mouse(true);  // for the tooltip
+	const Widelands::MapObjectDescr& out = item_descr(tribe, recipe.type, recipe.output);
+	result.output =
+	   new UI::Icon(row, UI::PanelStyle::kWui, "icon", 0, 0, kRowIconSize, kRowIconSize, out.icon());
+	result.output->set_handle_mouse(true);
+	result.output->set_tooltip(out.descname());
+	result.name =
+	   new UI::Textarea(row, UI::PanelStyle::kWui, "name", UI::FontStyle::kWuiLabel, out.descname());
+	result.stock = new UI::Textarea(row, UI::PanelStyle::kWui, "stock", UI::FontStyle::kWuiLabel, 0,
+	                                0, kStockWidth, kRowIconSize, "", UI::Align::kRight);
+	result.stock->set_fixed_width(kStockWidth);
+	result.stock->set_handle_mouse(true);  // for the tooltip
 
-	// Production mode indicator (stopped / produce indefinitely). Reserved for a future
-	// per-output production policy control (off / balanced by economy / always on).
-	UI::Icon* status = new UI::Icon(
-	   row, UI::PanelStyle::kWui, "status", 0, 0, kStatusIconSize, kStatusIconSize, nullptr);
-
-	row->add(icon, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	row->add(result.output, UI::Box::Resizing::kAlign, UI::Align::kCenter);
 	row->add_space(8);
-	row->add(name, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	row->add(result.name, UI::Box::Resizing::kAlign, UI::Align::kCenter);
 	row->add_inf_space();
-	row->add(stock, UI::Box::Resizing::kAlign, UI::Align::kCenter);
-	row->add_space(8);
-	row->add(status, UI::Box::Resizing::kAlign, UI::Align::kCenter);
-	row->add_space(8);  // Keep the status off the window edge
+	row->add(result.stock, UI::Box::Resizing::kAlign, UI::Align::kCenter);
+	row->add_space(8);  // Keep the numbers off the window edge
 	row->set_desired_size(kBuildingInfoTabWidth, kRowIconSize);
 
 	add(row, UI::Box::Resizing::kFullSize);
-	rows_.push_back(Row{type, index, stock, status});
+	rows_.push_back(result);
 }
 
 void BuildingOutputsDisplay::think() {
 	const uint32_t now = SDL_GetTicks();
 	if (now - last_update_ >= kUpdateIntervalMs) {
+		update_status();
 		update_rows();
 	}
 	UI::Box::think();
+}
+
+void BuildingOutputsDisplay::update_status() {
+	Widelands::ProductionSite* site = site_.get(ibase_.egbase());
+	if (site == nullptr) {
+		return;
+	}
+	const bool stopped = site->is_stopped();
+
+	// Same text and colours as the label over the building on the map, but larger: it is the
+	// headline of the tab.
+	const std::string status = as_richtext(
+	   as_paragraph_style(UI::ParagraphStyle::kWuiText,
+	                      status_font().as_font_tag(site->update_and_get_statistics_string())));
+	if (status != status_->get_text()) {
+		status_->set_text(status);
+	}
+
+	// Same icons and tooltips as the stop/infinite buttons in the bottom bar
+	if (stopped) {
+		status_icon_->set_icon(g_image_cache->get(kImgStopped));
+		status_icon_->set_tooltip(_("Stopped"));
+	} else if (site->infinite_production()) {
+		status_icon_->set_icon(g_image_cache->get(kImgInfinite));
+		status_icon_->set_tooltip(_("Produce indefinitely regardless of the economy’s needs"));
+	} else {
+		status_icon_->set_icon(nullptr);
+		status_icon_->set_tooltip("");
+	}
+
+	// Only messages about the whole building. Messages about a single ware ("… is missing",
+	// "… the economy doesn’t need …") change with every production attempt, and the rows already
+	// show them.
+	const Widelands::ProductionSiteDescr& descr = site->descr();
+	const std::string& result = site->production_result();
+	const bool building_wide =
+	   !result.empty() &&
+	   ((!descr.out_of_resource_heading().empty() && result == descr.out_of_resource_heading()) ||
+	    (!descr.resource_not_needed_message().empty() &&
+	     result == descr.resource_not_needed_message()) ||
+	    result == _("Can’t find any more resources!"));
+	const std::string message =
+	   stopped || !building_wide ?
+	      std::string() :
+	      as_richtext(
+	         as_paragraph_style(UI::ParagraphStyle::kWuiText,
+	                            g_style_manager->font_style(UI::FontStyle::kWuiInfoPanelParagraph)
+	                               .as_font_tag(richtext_escape(result))));
+	if (message != message_->get_text()) {
+		message_->set_text(message);
+		message_->set_visible(!message.empty());
+	}
 }
 
 void BuildingOutputsDisplay::update_rows() {
@@ -218,40 +473,65 @@ void BuildingOutputsDisplay::update_rows() {
 	if (site == nullptr) {
 		return;
 	}
-	const bool infinite = site->infinite_production();
 	const bool stopped = site->is_stopped();
+	const bool infinite = site->infinite_production();
+	const bool can_work = site->can_start_working();
+	const RGBColor& missing_color = colors().alternative_low_color();
+	const UI::FontStyleInfo& active_font = colored_font(
+	   UI::FontStyle::kWuiLabel, g_style_manager->font_style(UI::FontStyle::kWuiLabel).color());
+	const UI::FontStyleInfo& inactive_font =
+	   colored_font(UI::FontStyle::kWuiLabel,
+		             g_style_manager->font_style(UI::FontStyle::kWuiInfoPanelHeading).color());
 
 	for (Row& row : rows_) {
-		// Production mode: same icons and tooltips as the stop/infinite buttons in the bottom bar
-		if (stopped) {
-			row.status->set_icon(g_image_cache->get(kImgStopped));
-			row.status->set_tooltip(_("Stopped"));
-		} else if (infinite) {
-			row.status->set_icon(g_image_cache->get(kImgInfinite));
-			row.status->set_tooltip(_("Produce indefinitely regardless of the economy’s needs"));
-		} else {
-			row.status->set_icon(nullptr);
-			row.status->set_tooltip("");
+		const Recipe& recipe = row.recipe;
+
+		// Which input groups can't be served from what is in the building right now
+		std::vector<bool> missing(recipe.inputs.size(), false);
+		bool any_missing = false;
+		for (size_t g = 0; g < recipe.inputs.size(); ++g) {
+			Widelands::Quantity available = 0;
+			for (const auto& input : recipe.inputs[g].first) {
+				available += filled(*site, input.second, input.first);
+			}
+			missing[g] = available < recipe.inputs[g].second;
+			any_missing = any_missing || missing[g];
 		}
 
+		// Whether the building would make this now. Evaluated live, so it is never out of date,
+		// e.g. right after loading a game.
+		Widelands::Economy* economy = site->get_economy(recipe.type);
+		const bool needed =
+		   economy == nullptr || economy->needs_ware_or_worker(recipe.output, &site->base_flag());
+		const bool active = !stopped && can_work && !any_missing && (needed || infinite);
+
+		for (InputIcon& input : row.inputs) {
+			if (missing[input.group]) {
+				input.icon->set_frame(missing_color);
+				input.icon->set_grey_out(false);
+			} else {
+				input.icon->set_no_frame();
+				input.icon->set_grey_out(!active);
+			}
+		}
+		row.output->set_grey_out(!active);
+		row.name->set_style_override(active ? active_font : inactive_font);
+
 		// Stock against the economy target
-		Widelands::Economy* economy = site->get_economy(row.type);
 		if (economy == nullptr || economy->warehouses().empty()) {
 			// Not connected to a warehouse: there is no stock to show
 			row.stock->set_text("");
 			row.stock->set_tooltip("");
 			continue;
 		}
-		const Widelands::Quantity stock = warehouse_stock(*economy, row.type, row.index);
-		const Widelands::Quantity target = economy->target_quantity(row.index).permanent;
+		const Widelands::Quantity stock = warehouse_stock(*economy, recipe.type, recipe.output);
+		const Widelands::Quantity target = economy->target_quantity(recipe.output).permanent;
 		if (target == 0 || target == Widelands::kInvalidWare) {
 			// No economy target for this ware (kInvalidWare = target is never checked)
 			row.stock->set_text(std::to_string(stock));
-			row.stock->set_style_override(
-			   colored_font(UI::FontStyle::kWuiLabel,
-				             g_style_manager->font_style(UI::FontStyle::kWuiLabel).color()));
-			row.stock->set_tooltip(row.type == Widelands::wwWARE ? _("Wares in warehouses") :
-			                                                      _("Workers in warehouses"));
+			row.stock->set_style_override(active_font);
+			row.stock->set_tooltip(recipe.type == Widelands::wwWARE ? _("Wares in warehouses") :
+			                                                          _("Workers in warehouses"));
 			continue;
 		}
 		const bool infinite_target = target == Widelands::kEconomyTargetInfinity;
@@ -271,23 +551,6 @@ void BuildingOutputsDisplay::update_rows() {
 			   colored_font(UI::FontStyle::kWuiLabel, colors().alternative_high_color()));
 			row.stock->set_tooltip(_("Stock is higher than the target"));
 		}
-	}
-
-	// What the building did last: the same (already translated) text that is shown when hovering
-	// over it on the map, e.g. "Skipped mining coal because the economy doesn’t need the ware
-	// ‘Coal’". The game only sets it when there is something to report, so it is often empty.
-	// While the building is stopped the text is stale, and the rows already say "Stopped".
-	const std::string& result = site->production_result();
-	const std::string footer =
-	   stopped || result.empty() ?
-	      std::string() :
-	      as_richtext(
-	         as_paragraph_style(UI::ParagraphStyle::kWuiText,
-				                   g_style_manager->font_style(UI::FontStyle::kWuiInfoPanelParagraph)
-				                      .as_font_tag(richtext_escape(result))));
-	if (footer != footer_->get_text()) {
-		footer_->set_text(footer);
-		footer_->set_visible(!footer.empty());
 	}
 }
 
@@ -538,8 +801,8 @@ std::string chain_cell(const Widelands::BuildingDescr& descr, bool highlighted) 
 }
 
 std::string chain_arrow() {
-	return "<div width=5%><p align=center><vspace gap=22>"
-	       "<img src=\"images/ui_basic/scrollbar_right.png\"></p></div>";
+	return "<div width=5%><p align=center><vspace gap=24>"
+	       "<img src=\"images/richtext/arrow-right.png\"></p></div>";
 }
 
 std::string empty_cell() {
@@ -577,7 +840,7 @@ std::string production_icons(const Widelands::TribeDescr& tribe,
 	}
 	// No arrow for buildings without inputs (e.g. a woodcutter): nothing turns into the outputs.
 	if (!result.empty()) {
-		result += "<space gap=4><img src=\"images/ui_basic/scrollbar_right.png\"><space gap=4>";
+		result += "<space gap=4><img src=\"images/richtext/arrow-right.png\"><space gap=4>";
 	}
 	for (Widelands::DescriptionIndex output : site->output_ware_types()) {
 		result += tooltip_icon(tribe.get_ware_descr(output)->icon_filename());
@@ -649,7 +912,8 @@ std::string building_production_tooltip(const Widelands::TribeDescr& tribe,
 	constexpr int kMaxLevels = 8;
 	int levels = 0;
 	for (const Widelands::BuildingDescr* next = level(tribe, descr.enhancement());
-	     next != nullptr && levels < kMaxLevels; next = level(tribe, next->enhancement()), ++levels) {
+	     next != nullptr && levels < kMaxLevels;
+	     next = level(tribe, next->enhancement()), ++levels) {
 		std::string added;
 		if (const auto* next_site = dynamic_cast<const Widelands::ProductionSiteDescr*>(next)) {
 			for (Widelands::DescriptionIndex ware : next_site->output_ware_types()) {

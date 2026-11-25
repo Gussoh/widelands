@@ -76,6 +76,13 @@ void ProductionSiteWindow::init(bool avoid_fastclick, bool workarea_preview_want
 	BuildingWindow::init(avoid_fastclick, workarea_preview_wanted);
 	const std::vector<Widelands::InputQueue*>& inputqueues = production_site->inputqueues();
 
+	// The production (outputs) tab comes first: it is the overview of what the building makes
+	if (BuildingOutputsDisplay::has_outputs(production_site->descr())) {
+		get_tabs()->add("outputs", g_image_cache->get(pic_tab_outputs),
+		                new BuildingOutputsDisplay(get_tabs(), *ibase(), *production_site),
+		                _("Production"));
+	}
+
 	if (!inputqueues.empty()) {
 		// Add the wares tab
 		UI::Box* prod_box =
@@ -90,13 +97,6 @@ void ProductionSiteWindow::init(bool avoid_fastclick, bool workarea_preview_want
 		}
 
 		get_tabs()->add("wares", g_image_cache->get(pic_tab_wares), prod_box, _("Wares"));
-	}
-
-	// Add the production (outputs) tab
-	if (BuildingOutputsDisplay::has_outputs(production_site->descr())) {
-		get_tabs()->add("outputs", g_image_cache->get(pic_tab_outputs),
-		                new BuildingOutputsDisplay(get_tabs(), *ibase(), *production_site),
-		                _("Production"));
 	}
 
 	// Add workers tab if applicable
