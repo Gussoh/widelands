@@ -576,6 +576,8 @@ void InteractivePlayer::draw(RenderTarget& dst) {
 
 constexpr float kBuildhelpOpacityMedium = 0.6f;
 constexpr float kBuildhelpOpacityWeak = 0.3f;
+// The hexagon grid marks each node's area, so the build help icons can be smaller.
+constexpr float kBuildhelpIconScale = 0.8f;
 
 void InteractivePlayer::draw_map_view(MapView* given_map_view, RenderTarget* dst) {
 	// In-game, selection can never be on triangles or have a radius.
@@ -742,7 +744,8 @@ void InteractivePlayer::draw_map_view(MapView* given_map_view, RenderTarget* dst
 					// Centered in the node's hexagon cell, which is drawn while the build help is on.
 					if (!f->obscured_by_slope) {
 						blit_overlay(dst, hex_cell_center(*fields_to_draw, *f).cast<int>(), overlay->pic,
-						             overlay->hotspot, scale / overlay->scale, opacity);
+						             overlay->hotspot, kBuildhelpIconScale * scale / overlay->scale,
+						             opacity);
 					}
 				}
 
