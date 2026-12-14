@@ -86,6 +86,64 @@ float adjusted_field_brightness(const Widelands::FCoords& fcoords,
 	return brightness / 255.;
 }
 
+// Draws a faint hexagon grid: the cell of each node, with its corners at the centers of the six
+// triangles around the node, so it follows the terrain height exactly.
+void draw_hex_grid(const FieldsToDraw& fields_to_draw,
+                   const Widelands::Player& plr,
+                   const Widelands::Map& map,
+                   const float scale,
+                   RenderTarget* dst) {
+	const RGBAColor color(255, 226, 120, 51);  // 20 % opacity
+	const float line_width = std::max(1.8f, 2.2f * scale);
+	const auto explored = [&](const FieldsToDraw::Field& f) {
+		return plr.see_all() ||
+		       plr.fields()[map.get_index(f.fcoords, map.get_width())].vision.state() !=
+		          Widelands::VisibleState::kUnexplored;
+	};
+	const auto px = [&](int i) { return fields_to_draw.at(i).rendertarget_pixel; };
+	for (size_t idx = 0; idx < fields_to_draw.size(); ++idx) {
+		const FieldsToDraw::Field& f = fields_to_draw.at(idx);
+		if (!f.all_neighbors_valid() || !explored(f)) {
+			continue;
+		}
+		const int r = f.rn_index;
+		const int br = f.brn_index;
+		const int bl = f.bln_index;
+		const int tr = f.trn_index;
+		const int r_br = fields_to_draw.at(r).brn_index;
+		if (r_br == FieldsToDraw::kInvalidIndex) {
+			continue;
+		}
+		const Vector2f here = f.rendertarget_pixel;
+		const Vector2f c_r = (here + px(r) + px(br)) / 3.f;       // right triangle of f
+		const Vector2f c_d = (here + px(br) + px(bl)) / 3.f;      // down triangle of f
+		const Vector2f c_dr = (px(r) + px(r_br) + px(br)) / 3.f;  // down triangle of r
+		const Vector2f c_dtr = (px(tr) + px(r) + here) / 3.f;     // down triangle of tr
+		dst->draw_line_strip({c_d, c_r, c_dr}, color, line_width);
+		dst->draw_line_strip({c_r, c_dtr}, color, line_width);
+	}
+}
+
+// Returns the center of the hexagon cell that draw_hex_grid() draws around 'f', i.e. the mean of
+// the centers of the six triangles around it. On slopes this differs from the node position,
+// most of all where the land falls away from the viewer.
+Vector2f hex_cell_center(const FieldsToDraw& fields_to_draw, const FieldsToDraw::Field& f) {
+	if (!f.all_neighbors_valid()) {
+		return f.rendertarget_pixel;
+	}
+	const int tln = fields_to_draw.at(f.trn_index).ln_index;
+	if (tln == FieldsToDraw::kInvalidIndex) {
+		return f.rendertarget_pixel;
+	}
+	const Vector2f neighbors =
+	   fields_to_draw.at(f.ln_index).rendertarget_pixel +
+	   fields_to_draw.at(f.rn_index).rendertarget_pixel +
+	   fields_to_draw.at(f.trn_index).rendertarget_pixel + fields_to_draw.at(tln).rendertarget_pixel +
+	   fields_to_draw.at(f.bln_index).rendertarget_pixel +
+	   fields_to_draw.at(f.brn_index).rendertarget_pixel;
+	return (f.rendertarget_pixel + neighbors / 3.f) / 3.f;
+}
+
 // Remove statistics from the text to draw if the player does not match the map object's owner
 InfoToDraw filter_info_to_draw(InfoToDraw info_to_draw,
                                const Widelands::MapObject* object,
@@ -518,6 +576,8 @@ void InteractivePlayer::draw(RenderTarget& dst) {
 
 constexpr float kBuildhelpOpacityMedium = 0.6f;
 constexpr float kBuildhelpOpacityWeak = 0.3f;
+// The hexagon grid marks each node's area, so the build help icons can be smaller.
+constexpr float kBuildhelpIconScale = 0.8f;
 
 void InteractivePlayer::draw_map_view(MapView* given_map_view, RenderTarget* dst) {
 	// In-game, selection can never be on triangles or have a radius.
@@ -540,6 +600,10 @@ void InteractivePlayer::draw_map_view(MapView* given_map_view, RenderTarget* dst
 	// Store the coords of partially visible buildings
 	// so we can draw them later when we get to their main position.
 	std::set<Widelands::Coords> deferred_coords;
+
+	if (buildhelp()) {
+		draw_hex_grid(*fields_to_draw, plr, map, scale, dst);
+	}
 
 	for (size_t idx = 0; idx < fields_to_draw->size(); ++idx) {
 		FieldsToDraw::Field* f = fields_to_draw->mutable_field(idx);
@@ -677,8 +741,12 @@ void InteractivePlayer::draw_map_view(MapView* given_map_view, RenderTarget* dst
 				if (overlay != nullptr &&
 				    (!suited_as_starting_pos || (caps & Widelands::BUILDCAPS_PORT) != 0)) {
 					// draw overlay if not a starting pos, but draw port space anyway
-					blit_field_overlay(
-					   dst, *f, overlay->pic, overlay->hotspot, scale / overlay->scale, opacity);
+					// Centered in the node's hexagon cell, which is drawn while the build help is on.
+					if (!f->obscured_by_slope) {
+						blit_overlay(dst, hex_cell_center(*fields_to_draw, *f).cast<int>(), overlay->pic,
+						             overlay->hotspot, kBuildhelpIconScale * scale / overlay->scale,
+						             opacity);
+					}
 				}
 
 				// Draw port space hint if a port could be built here, but current situation doesn't

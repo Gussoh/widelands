@@ -21,6 +21,6 @@ void main() {
 			vec2(MARGIN, MARGIN),
 			vec2(1. - MARGIN, 1. - MARGIN));
 	vec4 clr = texture2D(u_terrain_texture, var_texture_offset + u_texture_dimensions * texture_fract);
-	clr.rgb *= var_brightness;
+	clr.rgb *= clamp(1.0 + (var_brightness - 0.9) * 1.7, 0.45, 1.25);
 	gl_FragColor = clr;
 }

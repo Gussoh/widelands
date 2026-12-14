@@ -53,13 +53,14 @@ Vector2f calculate_line_normal(const PointType& start, const PointType& end) {
 // the thin lines that we draw in Widelands.
 void tesselate_line_strip(int w,
                           int h,
-                          const RGBColor& color,
+                          const RGBAColor& color,
                           float line_width,
                           const std::vector<Vector2f>& points,
                           std::vector<DrawLineProgram::PerVertexData>* vertices) {
 	const float r = color.r / 255.;
 	const float g = color.g / 255.;
 	const float b = color.b / 255.;
+	const float a = color.a / 255.;
 
 	// Iterate over each line segment, i.e. all points but the last, convert
 	// them from pixel space to gl space and draw them.
@@ -74,19 +75,19 @@ void tesselate_line_strip(int w,
 		{
 			Vector2f p = p1 - scaled_normal;
 			pixel_to_gl_renderbuffer(w, h, &p.x, &p.y);
-			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, 1.});
+			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, 1., a});
 		}
 
 		{
 			Vector2f p = p2 - scaled_normal;
 			pixel_to_gl_renderbuffer(w, h, &p.x, &p.y);
-			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, 1.});
+			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, 1., a});
 		}
 
 		{
 			Vector2f p = p1 + scaled_normal;
 			pixel_to_gl_renderbuffer(w, h, &p.x, &p.y);
-			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, -1.});
+			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, -1., a});
 		}
 
 		vertices->push_back(vertices->at(vertices->size() - 2));
@@ -95,7 +96,7 @@ void tesselate_line_strip(int w,
 		{
 			Vector2f p = p2 + scaled_normal;
 			pixel_to_gl_renderbuffer(w, h, &p.x, &p.y);
-			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, -1.});
+			vertices->emplace_back(DrawLineProgram::PerVertexData{p.x, p.y, 0.f, r, g, b, -1., a});
 		}
 	}
 }
@@ -120,7 +121,7 @@ void Surface::brighten_rect(const Rectf& rc, const int32_t factor) {
 }
 
 void Surface::draw_line_strip(const std::vector<Vector2f>& points,
-                              const RGBColor& color,
+                              const RGBAColor& color,
                               float line_width) {
 	if (points.size() < 2) {
 		return;

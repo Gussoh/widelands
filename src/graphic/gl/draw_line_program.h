@@ -33,8 +33,9 @@ public:
 	struct PerVertexData {
 		float gl_x, gl_y, gl_z;
 		float color_r, color_g, color_b, float_a;
+		float opacity;
 	};
-	static_assert(sizeof(PerVertexData) == 28, "Wrong padding.");
+	static_assert(sizeof(PerVertexData) == 32, "Wrong padding.");
 
 	struct Arguments {
 		// Vertices of the triangles to draw. We expect everything but 'gl_z' to
@@ -68,6 +69,7 @@ private:
 	// Attributes.
 	GLint attr_position_;
 	GLint attr_color_;
+	GLint attr_opacity_;
 
 	DISALLOW_COPY_AND_ASSIGN(DrawLineProgram);
 };

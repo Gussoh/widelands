@@ -3,10 +3,13 @@
 // Attributes.
 attribute vec3 attr_position;
 attribute vec4 attr_color;
+attribute float attr_opacity;
 
 varying vec4 var_color;
+varying float var_opacity;
 
 void main() {
 	var_color = attr_color;
+	var_opacity = attr_opacity;
 	gl_Position = vec4(attr_position, 1.);
 }
