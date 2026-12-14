@@ -24,11 +24,13 @@
 #include "logic/map_objects/tribes/tribe_descr.h"
 #include "logic/map_objects/tribes/worker.h"
 #include "ui/basic/textarea.h"
+#include "ui/game/building_info_tabs.h"
 #include "ui/game/inputqueuedisplay.h"
 #include "ui/wui/interactive_gamebase.h"
 
 static char const* pic_tab_wares = "images/wui/buildings/menu_tab_wares.png";
 static char const* pic_tab_workers = "images/wui/buildings/menu_list_workers.png";
+static char const* pic_tab_outputs = "images/wui/menus/statistics_wares.png";
 
 constexpr int8_t kButtonSize = 34;
 
@@ -73,6 +75,13 @@ void ProductionSiteWindow::init(bool avoid_fastclick, bool workarea_preview_want
 
 	BuildingWindow::init(avoid_fastclick, workarea_preview_wanted);
 	const std::vector<Widelands::InputQueue*>& inputqueues = production_site->inputqueues();
+
+	// The production (outputs) tab comes first: it is the overview of what the building makes
+	if (BuildingOutputsDisplay::has_outputs(production_site->descr())) {
+		get_tabs()->add("outputs", g_image_cache->get(pic_tab_outputs),
+		                new BuildingOutputsDisplay(get_tabs(), *ibase(), *production_site),
+		                _("Production"));
+	}
 
 	if (!inputqueues.empty()) {
 		// Add the wares tab
@@ -160,6 +169,8 @@ void ProductionSiteWindow::init(bool avoid_fastclick, bool workarea_preview_want
 		update_worker_table(production_site);
 	}
 	worker_table_selection_changed();
+
+	add_upgrade_tab();
 
 	if (production_site->descr().type() == Widelands::MapObjectType::PRODUCTIONSITE) {
 		// If this is not a productionsite, then we are a trainingsite window.
