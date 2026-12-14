@@ -107,7 +107,7 @@ int32_t RenderTarget::height() const {
  * This functions draws a line in the target
  */
 void RenderTarget::draw_line_strip(const std::vector<Vector2f>& points,
-                                   const RGBColor& color,
+                                   const RGBAColor& color,
                                    float line_width) {
 	std::vector<Vector2f> adjusted_points;
 	adjusted_points.reserve(points.size());

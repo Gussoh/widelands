@@ -32,6 +32,7 @@ DrawLineProgram::DrawLineProgram() {
 
 	attr_position_ = glGetAttribLocation(gl_program_.object(), "attr_position");
 	attr_color_ = glGetAttribLocation(gl_program_.object(), "attr_color");
+	attr_opacity_ = glGetAttribLocation(gl_program_.object(), "attr_opacity");
 }
 
 void DrawLineProgram::draw(std::vector<Arguments> arguments) {
@@ -41,6 +42,7 @@ void DrawLineProgram::draw(std::vector<Arguments> arguments) {
 	gl_state.enable_vertex_attrib_array({
 	   attr_position_,
 	   attr_color_,
+	   attr_opacity_,
 	});
 
 	gl_array_buffer_.bind();
@@ -49,6 +51,8 @@ void DrawLineProgram::draw(std::vector<Arguments> arguments) {
 	   attr_position_, 3, sizeof(PerVertexData), offsetof(PerVertexData, gl_x));
 	Gl::vertex_attrib_pointer(
 	   attr_color_, 4, sizeof(PerVertexData), offsetof(PerVertexData, color_r));
+	Gl::vertex_attrib_pointer(
+	   attr_opacity_, 1, sizeof(PerVertexData), offsetof(PerVertexData, opacity));
 
 	vertices_.clear();
 
