@@ -19,6 +19,6 @@ void main() {
 			vec2(MARGIN, MARGIN),
 			vec2(1. - MARGIN, 1. - MARGIN));
 	vec4 clr = texture2D(u_terrain_texture, var_texture_offset + u_texture_dimensions * texture_fract);
-	gl_FragColor = vec4(clr.rgb * var_brightness,
+	gl_FragColor = vec4(clr.rgb * clamp(1.0 + (var_brightness - 0.9) * 1.7, 0.45, 1.25),
 			1. - texture2D(u_dither_texture, var_dither_texture_position).a);
 }
