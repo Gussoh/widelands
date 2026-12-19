@@ -101,6 +101,15 @@ run(function()
    local function inspect_build_menu(name)
       local d = wl.Game():get_building_description(name)
       local cap = d.is_mine and "mine" or d.size
+      -- One finished building and one construction site, so the menu's count shows "1+1".
+      if not d.is_mine then
+         clear(spot, 2)
+         pcall(prefilled_buildings, p, {{ name, spot.x, spot.y }})
+         local cs_spot = map:get_field((spot.x + 4) % map.width, spot.y)
+         p:conquer(cs_spot, 2)
+         clear(cs_spot, 2)
+         pcall(function() p:place_building(name, cs_spot, true, true) end)
+      end
       local target = nil
       for _, f in ipairs(hq:region(14, 4)) do
          if f:has_max_caps(cap) then

@@ -18,6 +18,12 @@
 
 #include "ui/basic/icongrid.h"
 
+#include <algorithm>
+
+#include "graphic/font_handler.h"
+#include "graphic/rendertarget.h"
+#include "graphic/style_manager.h"
+#include "graphic/text_layout.h"
 #include "ui/basic/button.h"
 
 namespace UI {
@@ -81,31 +87,55 @@ IconGrid::IconGrid(Panel* const parent,
 int32_t IconGrid::add(const std::string& name,
                       const Image* pic,
                       void* data,
-                      const std::string& tooltip_text) {
+                      const std::string& tooltip_text,
+                      const std::string& label) {
 	Item it;
 
 	it.data = data;
+	if (label_height_ > 0 && !label.empty()) {
+		it.label = render_label(label);
+	}
 
 	items_.push_back(it);
 
 	// resize
 	const int32_t rows = (items_.size() + columns_ - 1) / columns_;
 
-	if (rows <= 1) {
-		set_desired_size(cell_width_ * columns_, cell_height_);
-	} else {
-		set_desired_size(cell_width_ * columns_, cell_height_ * rows);
-	}
+	const int32_t row_height = cell_height_ + label_height_;
+	set_desired_size(cell_width_ * columns_, row_height * std::max(rows, 1));
 
 	uint32_t idx = items_.size() - 1;
 	uint32_t x = (idx % columns_) * cell_width_;
-	uint32_t y = (idx / columns_) * cell_height_;
+	uint32_t y = (idx / columns_) * row_height;
 
 	UI::Button* btn =
 	   new IconGridButton(*this, name, x, y, cell_width_, cell_height_, pic, idx, tooltip_text);
 	btn->sigclicked.connect([this, idx]() { clicked_button(idx); });
 
 	return idx;
+}
+
+std::shared_ptr<const UI::RenderedText> IconGrid::render_label(const std::string& text) const {
+	return UI::g_fh->render(as_richtext_paragraph(
+	   text, g_style_manager->ware_info_style(UI::WareInfoStyle::kNormal).info_font()));
+}
+
+void IconGrid::enable_labels() {
+	assert(items_.empty());
+	label_height_ = render_label("0")->height();
+}
+
+void IconGrid::draw(RenderTarget& dst) {
+	Panel::draw(dst);
+	const int32_t row_height = cell_height_ + label_height_;
+	for (size_t idx = 0; idx < items_.size(); ++idx) {
+		if (items_[idx].label == nullptr) {
+			continue;
+		}
+		const int32_t x = (idx % columns_) * cell_width_ + cell_width_ / 2;
+		const int32_t y = (idx / columns_) * row_height + cell_height_;
+		items_[idx].label->draw(dst, Vector2i(x, y), UI::Align::kCenter);
+	}
 }
 
 void IconGrid::clicked_button(uint32_t idx) const {
