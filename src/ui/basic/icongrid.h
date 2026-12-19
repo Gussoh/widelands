@@ -19,6 +19,9 @@
 #ifndef WL_UI_BASIC_ICONGRID_H
 #define WL_UI_BASIC_ICONGRID_H
 
+#include <memory>
+
+#include "graphic/text/rendered_text.h"
 #include "ui/basic/panel.h"
 
 namespace UI {
@@ -43,21 +46,33 @@ struct IconGrid : public Panel {
 	Notifications::Signal<int32_t> mouseout;
 	Notifications::Signal<int32_t> mousein;
 
-	int32_t
-	add(const std::string& name, const Image* pic, void* data, const std::string& tooltip_text = "");
+	/// Reserve a line of small text below each icon. Call before adding icons.
+	void enable_labels();
+
+	/// \p label is drawn below the icon if enable_labels() was called.
+	int32_t add(const std::string& name,
+	            const Image* pic,
+	            void* data,
+	            const std::string& tooltip_text = "",
+	            const std::string& label = "");
 	void* get_data(int32_t idx);
+
+	void draw(RenderTarget&) override;
 
 private:
 	void clicked_button(uint32_t) const;
+	std::shared_ptr<const UI::RenderedText> render_label(const std::string& text) const;
 
 	struct Item {
 		void* data;
+		std::shared_ptr<const UI::RenderedText> label;
 	};
 
 	/// max # of columns (or rows, depending on orientation) in the grid
 	int32_t columns_;
 	int32_t cell_width_;  ///< size of one cell
 	int32_t cell_height_;
+	int32_t label_height_{0};  ///< height of the text line below each icon, 0 for none
 
 	std::vector<Item> items_;
 };

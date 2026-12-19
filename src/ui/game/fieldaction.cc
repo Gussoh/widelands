@@ -88,6 +88,7 @@ BuildGrid::BuildGrid(UI::Panel* parent, Widelands::Player* plr, int32_t x, int32
                   cols),
      plr_(plr),
      fastplace_shortcuts_(get_active_fastplace_shortcuts(plr_->tribe().name())) {
+	enable_labels();
 	icon_clicked.connect([this](Widelands::DescriptionIndex i) { click_slot(i); });
 	mouseout.connect([this](Widelands::DescriptionIndex i) { mouseout_slot(i); });
 	mousein.connect([this](Widelands::DescriptionIndex i) { mousein_slot(i); });
@@ -121,6 +122,24 @@ void BuildGrid::add(Widelands::DescriptionIndex id) {
 		production = "<br>" + production;
 	}
 
+	// How many of this building the player already has, so that a missing one stands out.
+	uint32_t nr_owned = 0;
+	uint32_t nr_building = 0;
+	for (const Widelands::Player::BuildingStats& stats : plr_->get_building_statistics(id)) {
+		if (stats.is_constructionsite) {
+			++nr_building;
+		} else {
+			++nr_owned;
+		}
+	}
+	std::string count;
+	if (nr_building > 0) {
+		/** TRANSLATORS: Number of buildings owned + under construction, below a build menu icon */
+		count = format(_("%1$u+%2$u"), nr_owned, nr_building);
+	} else if (nr_owned > 0) {
+		count = std::to_string(nr_owned);
+	}
+
 	UI::IconGrid::add(descr.name(), descr.representative_image(&plr_->get_playercolor()),
 	                  reinterpret_cast<void*>(id),
 	                  descname + "<br>" +
@@ -128,7 +147,8 @@ void BuildGrid::add(Widelands::DescriptionIndex id) {
 	                        .header_font()
 	                        .as_font_tag(_("Construction costs:")) +
 	                     "<br>" + waremap_to_richtext(plr_->tribe(), descr.buildcost()) +
-	                     production);
+	                     production,
+	                  count);
 }
 
 /*
